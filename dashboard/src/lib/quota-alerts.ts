@@ -3,9 +3,11 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import type { QuotaGroupScope } from "@/lib/model-first-monitoring";
-import { sendTelegramMessage, formatQuotaAlertBatch } from "@/lib/telegram";
+import { capacityQuotaGroups } from "@/lib/quota-window-classification";
+import { sendTelegramMessage, formatQuotaAlertBatch, formatAutoResetNotice } from "@/lib/telegram";
+import type { AutoResetCreditSummary } from "@/lib/quota/auto-reset-rules";
 
-const SETTING_KEYS = {
+export const QUOTA_ALERT_SETTING_KEYS = {
   BOT_TOKEN: "telegram_bot_token",
   CHAT_ID: "telegram_chat_id",
   THRESHOLD: "telegram_quota_threshold",
@@ -14,7 +16,180 @@ const SETTING_KEYS = {
   PROVIDERS: "telegram_alert_providers",
   CHECK_INTERVAL: "telegram_check_interval",
   COOLDOWN: "telegram_cooldown",
+  CHANNEL: "quota_alert_channel",
+  WEBHOOK: "discord_quota_webhook",
 } as const;
+const SETTING_KEYS = QUOTA_ALERT_SETTING_KEYS;
+
+const DISCORD_WEBHOOK_HOSTS = new Set([
+  "discord.com",
+  "discordapp.com",
+  "ptb.discord.com",
+  "canary.discord.com",
+]);
+
+const DISCORD_MAX_LENGTH = 2000;
+
+/** Validate that a URL is an HTTPS Discord webhook endpoint without credentials or unexpected query params. */
+export function validDiscordWebhook(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      !DISCORD_WEBHOOK_HOSTS.has(url.hostname) ||
+      url.port ||
+      url.username ||
+      url.password ||
+      url.hash
+    ) {
+      return false;
+    }
+    if (!/^\/api\/(?:v10\/)?webhooks\/\d+\/[\w-]+$/.test(url.pathname)) {
+      return false;
+    }
+    if (url.search) {
+      const keys = Array.from(url.searchParams.keys());
+      if (keys.length !== 1 || keys[0] !== "thread_id") {
+        return false;
+      }
+      const threadId = url.searchParams.get("thread_id") ?? "";
+      if (!/^\d+$/.test(threadId)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** Convert Telegram HTML quota alert content into clean Discord plain text within 2000 chars. */
+export function formatDiscordAlertContent(htmlMessage: string): string {
+  const withLinks = htmlMessage.replace(
+    /<a\s+href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi,
+    "$2 ($1)"
+  );
+  const plain = decodeHtmlEntities(withLinks.replace(/<[^>]*>/g, ""));
+  const escaped = plain.replace(/[^\s@:/]+@[^\s@:/]+/g, (email) =>
+    email.replace(/([_*])/g, "\\$1")
+  );
+
+  if (escaped.length <= DISCORD_MAX_LENGTH) {
+    return escaped;
+  }
+
+  const lines = escaped.split("\n");
+  for (let keep = lines.length - 1; keep >= 1; keep--) {
+    const omitted = lines.length - keep;
+    const candidate = `${lines.slice(0, keep).join("\n")}\n… ${omitted} more`;
+    if (candidate.length <= DISCORD_MAX_LENGTH) {
+      return candidate;
+    }
+  }
+
+  const suffix = lines.length > 1 ? `\n… ${lines.length - 1} more` : "…";
+  return `${(lines[0] ?? "").slice(0, Math.max(0, DISCORD_MAX_LENGTH - suffix.length))}${suffix}`.slice(
+    0,
+    DISCORD_MAX_LENGTH
+  );
+}
+
+/** Send a plain-text quota alert message to a validated Discord webhook URL. */
+export async function sendDiscordAlert(
+  url: string,
+  content: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!validDiscordWebhook(url)) {
+    return { ok: false, error: "Invalid Discord webhook" };
+  }
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: content.slice(0, 2000),
+        allowed_mentions: { parse: [] },
+      }),
+    });
+    return response.ok ? { ok: true } : { ok: false, error: `Discord HTTP ${response.status}` };
+  } catch {
+    return { ok: false, error: "Discord request failed" };
+  }
+}
+
+const DESTINATION_KEYS = [
+  SETTING_KEYS.ENABLED,
+  SETTING_KEYS.CHANNEL,
+  SETTING_KEYS.WEBHOOK,
+  SETTING_KEYS.BOT_TOKEN,
+  SETTING_KEYS.CHAT_ID,
+];
+
+type AlertDestination =
+  | { channel: "discord"; webhook: string }
+  | { channel: "telegram"; botToken: string; chatId: string };
+
+function getAlertDestination(settings: Map<string, string>): { destination: AlertDestination } | { reason: string } {
+  const enabled = settings.get(SETTING_KEYS.ENABLED) === "true";
+  const channel = settings.get(SETTING_KEYS.CHANNEL) ?? (enabled ? "telegram" : "disabled");
+  if (channel === "disabled") return { reason: "alerts disabled" };
+  if (channel === "discord") {
+    const webhook = settings.get(SETTING_KEYS.WEBHOOK) ?? "";
+    return validDiscordWebhook(webhook)
+      ? { destination: { channel, webhook } }
+      : { reason: "Discord webhook not configured" };
+  }
+  const botToken = settings.get(SETTING_KEYS.BOT_TOKEN);
+  const chatId = settings.get(SETTING_KEYS.CHAT_ID);
+  return botToken && chatId
+    ? { destination: { channel: "telegram", botToken, chatId } }
+    : { reason: "bot token or chat ID not configured" };
+}
+
+function sendAlertMessage(destination: AlertDestination, html: string) {
+  return destination.channel === "discord"
+    ? sendDiscordAlert(destination.webhook, formatDiscordAlertContent(html))
+    : sendTelegramMessage(destination.botToken, destination.chatId, html, "HTML");
+}
+
+export async function notifyAutoResetUsed(
+  account: Pick<QuotaAccount, "auth_index" | "provider" | "email">,
+  loadCredits: () => Promise<AutoResetCreditSummary>,
+  dashboardUrl?: string
+): Promise<void> {
+  const settings = await prisma.systemSetting.findMany({ where: { key: { in: DESTINATION_KEYS } } });
+  const configuration = getAlertDestination(new Map(settings.map((s) => [s.key, s.value])));
+  if ("reason" in configuration) return;
+  const { destination } = configuration;
+
+  // The post-reset balance is independent of the redemption response (Claude may return only one grant).
+  const credits = await loadCredits().catch((error) => {
+    logger.warn({ error, authIndex: account.auth_index }, "Failed to refresh reset credits after auto-reset");
+    return null;
+  });
+  const message = formatAutoResetNotice(
+    account.provider,
+    account.email ?? account.auth_index,
+    credits?.availableCount ?? null,
+    credits?.nearestExpiresAt ?? null,
+    dashboardUrl
+  );
+  const result = await sendAlertMessage(destination, message);
+  if (!result.ok) {
+    logger.warn({ channel: destination.channel, error: result.error, authIndex: account.auth_index }, "Failed to send auto-reset notification");
+  }
+}
 
 const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const DEFAULT_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
@@ -72,7 +247,7 @@ function calcPooledCapacity(accounts: QuotaAccount[]): CapacityEntry[] {
   for (const account of accounts) {
     if (!account.supported || account.error || !account.groups) continue;
 
-    for (const group of account.groups) {
+    for (const group of capacityQuotaGroups(account.provider, account.groups)) {
       if (group.id === "extra-usage") continue;
       // Scoped limits (e.g. Codex per-model or code review) are informational;
       // alerts track the account's main quota only.
@@ -117,10 +292,8 @@ export async function runAlertCheck(
     where: {
       key: {
         in: [
-          SETTING_KEYS.BOT_TOKEN,
-          SETTING_KEYS.CHAT_ID,
+          ...DESTINATION_KEYS,
           SETTING_KEYS.THRESHOLD,
-          SETTING_KEYS.ENABLED,
           SETTING_KEYS.LAST_ALERT_TIME,
           SETTING_KEYS.PROVIDERS,
           SETTING_KEYS.COOLDOWN,
@@ -130,9 +303,7 @@ export async function runAlertCheck(
   });
 
   const settingMap = new Map(settings.map((s) => [s.key, s.value]));
-  const enabled = settingMap.get(SETTING_KEYS.ENABLED) === "true";
-  const botToken = settingMap.get(SETTING_KEYS.BOT_TOKEN) ?? "";
-  const chatId = settingMap.get(SETTING_KEYS.CHAT_ID) ?? "";
+  const configuration = getAlertDestination(settingMap);
   const thresholdRaw = parseInt(
     settingMap.get(SETTING_KEYS.THRESHOLD) ?? "20",
     10
@@ -148,13 +319,8 @@ export async function runAlertCheck(
   const cooldownMs = !Number.isNaN(cooldownRaw) && cooldownRaw >= 1 ? cooldownRaw * 60 * 1000 : DEFAULT_COOLDOWN_MS;
 
   // 2. Check if alerts are enabled and configured
-  if (!enabled) {
-    return { skipped: true, reason: "alerts disabled" };
-  }
-
-  if (!botToken || !chatId) {
-    return { skipped: true, reason: "bot token or chat ID not configured" };
-  }
+  if ("reason" in configuration) return { skipped: true, reason: configuration.reason };
+  const { destination } = configuration;
 
   // 3. Check cooldown
   const lastAlertTimeStr = settingMap.get(SETTING_KEYS.LAST_ALERT_TIME);
@@ -211,14 +377,14 @@ export async function runAlertCheck(
     dashboardUrl
   );
 
-  const result = await sendTelegramMessage(botToken, chatId, message, "HTML");
+  const result = await sendAlertMessage(destination, message);
   const messageSent = result.ok ? 1 : 0;
   const breachedCount = result.ok ? breached.length : 0;
 
   if (!result.ok) {
     logger.warn(
-      { error: result.error, breachedCount: breached.length },
-      "Failed to send Telegram quota alert batch"
+      { channel: destination.channel, error: result.error, breachedCount: breached.length },
+      "Failed to send quota alert batch"
     );
   }
 

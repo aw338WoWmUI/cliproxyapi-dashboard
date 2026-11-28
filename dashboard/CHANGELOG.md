@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Dashboard
+
+- Show provider capacity cards above per-account quotas, with consistent capacity meters and no placeholders for unsupported windows.
+- Match dashboard page headings and tabs to Usage, and show provider cost shares only in the By Provider ledger.
+- Keep quota search responsive and preserve filters in the URL without navigating away from the current view.
+- Consolidate Quick Start and provider actions, remove redundant labels, and generate client configs only when the required key and models are available.
+- Use inclusive usage date ranges and flag truncated results before totals and charts.
+- Notify the configured quota alert channel when an automatic reset succeeds, including the remaining reset credits and next expiry.
+
+### Fixes
+
+- Limit quota reset management to administrators and reserve the account cooldown before contacting a provider.
+- Remove the discontinued Antigravity Gemini Argon quota bucket, including historical quota displays.
+- Remove five-hour model estimates after five subsequent observed resets without model usage.
+- Prevent unavailable quota accounts from opening empty details.
+- Filter non-admin usage history by API-key ownership rather than request source labels.
+
+## [0.1.92](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.91...dashboard-v0.1.92) (2026-11-27)
+
+
+### Features
+
+* **api-keys:** add key limits and improve quota management ([#362](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/362)) ([b62c345](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/b62c345916d8f370141dce1bae9eaa2e2e78a175))
+* **dashboard:** redesign Usage, Quota, and Quick Start ([#360](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/360)) ([53a8f1f](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/53a8f1f68cc439f56cb1755c7e4df3109fc66747))
+* **usage:** show cached tokens and cache-read rate in cost estimation table ([6a8eb29](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/6a8eb29d65c9af9c398d76f797a35db88a77ce92)), closes [#345](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/345)
+
 ## [0.1.91](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.90...dashboard-v0.1.91) (2026-10-24)
 
 
