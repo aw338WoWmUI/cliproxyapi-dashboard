@@ -13,6 +13,15 @@ const quotaSchema = z.object({
   })).min(1),
 });
 
+// CLIProxy quota buckets require a numeric fraction. xAI can return only a reset time.
+const resetOnlySchema = z.object({
+  key: z.enum(["weekly-reset-at", "monthly-reset-at", "included-reset-at"]),
+  label: z.string().min(1),
+  value: z.number().int().positive().max(253402300799999),
+  unit: z.literal("ms"),
+});
+const summarySchema = z.object({ summary: z.array(z.unknown()) });
+
 export async function fetchPluginQuota(provider: "cursor" | "xai", authIndex: string): Promise<QuotaGroup[] | { error: string }> {
   try {
     const response = await fetch(`${getManagementUrl()}/quota/fetch`, {
@@ -28,8 +37,26 @@ export async function fetchPluginQuota(provider: "cursor" | "xai", authIndex: st
       const body = await response.json().catch(() => null);
       return { error: typeof body?.error === "string" ? body.error : `${provider} quota HTTP ${response.status}` };
     }
-    const result = quotaSchema.safeParse(await response.json());
-    if (!result.success) return { error: `${provider} returned no valid quota windows` };
+    const body: unknown = await response.json();
+    const result = quotaSchema.safeParse(body);
+    if (!result.success) {
+      const summary = summarySchema.safeParse(body);
+      if (provider === "xai" && summary.success) {
+        const windows = summary.data.summary.flatMap((entry) => {
+          const reset = resetOnlySchema.safeParse(entry);
+          if (!reset.success) return [];
+          return [{
+            id: reset.data.key.replace(/-reset-at$/, ""),
+            label: reset.data.label,
+            remainingFraction: null,
+            resetTime: new Date(reset.data.value).toISOString(),
+            models: [],
+          }];
+        });
+        if (windows.length) return windows;
+      }
+      return { error: `${provider} returned no valid quota windows` };
+    }
     return result.data.groups.flatMap((group) => group.buckets.map((bucket) => ({
       id: bucket.window,
       label: group.displayName,

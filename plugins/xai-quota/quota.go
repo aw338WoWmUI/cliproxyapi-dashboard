@@ -31,7 +31,7 @@ type cents struct {
 type billingConfig struct {
 	CreditUsagePercent *float64 `json:"creditUsagePercent"`
 	MonthlyLimit       *cents   `json:"monthlyLimit"`
-	Used               cents    `json:"used"`
+	Used               *cents   `json:"used"`
 	CurrentPeriod      struct {
 		Type string `json:"type"`
 		End  string `json:"end"`
@@ -48,18 +48,30 @@ type group struct {
 	Buckets []bucket `json:"buckets"`
 }
 
-func readBilling(r io.Reader) (group, error) {
+type resetMetric struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Value int64  `json:"value"`
+	Unit  string `json:"unit"`
+}
+
+type quota struct {
+	Groups  []group       `json:"groups,omitempty"`
+	Summary []resetMetric `json:"summary,omitempty"`
+}
+
+func readBilling(r io.Reader) (quota, error) {
 	var body struct {
 		Config *billingConfig `json:"config"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r, 1<<20)).Decode(&body); err != nil || body.Config == nil {
-		return group{}, errors.New("invalid xAI billing response")
+		return quota{}, errors.New("invalid xAI billing response")
 	}
 	c := body.Config
-	reset := ""
+	var reset time.Time
 	for _, candidate := range []string{c.CurrentPeriod.End, c.BillingPeriodEnd} {
 		if t, err := time.Parse(time.RFC3339Nano, candidate); err == nil {
-			reset = t.UTC().Format(time.RFC3339Nano)
+			reset = t.UTC()
 			break
 		}
 	}
@@ -75,18 +87,24 @@ func readBilling(r io.Reader) (group, error) {
 		}
 	}
 
-	// Grok CLI defaults to zero used when a valid period omits both usage fields.
+	// Only a measured usage produces a numeric quota bucket.
 	var usedPercent float64
 	switch {
 	case c.CreditUsagePercent != nil:
 		usedPercent = *c.CreditUsagePercent
-	case c.MonthlyLimit != nil && c.MonthlyLimit.Value > 0:
+	case c.MonthlyLimit != nil && c.MonthlyLimit.Value > 0 && c.Used != nil:
 		usedPercent = float64(c.Used.Value) / float64(c.MonthlyLimit.Value) * 100
-	case reset == "":
-		return group{}, errors.New("xAI did not return an included quota or billing period")
+	case !reset.IsZero():
+		return quota{Summary: []resetMetric{{Key: window + "-reset-at", Label: label, Value: reset.UnixMilli(), Unit: "ms"}}}, nil
+	default:
+		return quota{}, errors.New("xAI did not return an included quota or billing period")
 	}
 	remaining := 1 - math.Max(0, math.Min(usedPercent, 100))/100
-	return group{Label: label, Buckets: []bucket{{Window: window, Remaining: remaining, Reset: reset}}}, nil
+	b := bucket{Window: window, Remaining: remaining}
+	if !reset.IsZero() {
+		b.Reset = reset.Format(time.RFC3339Nano)
+	}
+	return quota{Groups: []group{{Label: label, Buckets: []bucket{b}}}}, nil
 }
 
 func fetchQuota(raw []byte) (any, error) {
@@ -116,17 +134,13 @@ func fetchQuota(raw []byte) (any, error) {
 	if r.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("xAI usage service returned HTTP %d", r.StatusCode)
 	}
-	g, err := readBilling(r.Body)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"groups": []group{g}}, nil
+	return readBilling(r.Body)
 }
 
 func dispatch(method string, raw []byte) (any, error) {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
-		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "xai-quota", "Version": "0.1.0", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true}}, nil
+		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "xai-quota", "Version": "0.1.1", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true}}, nil
 	case "plugin.quiesce", "plugin.shutdown":
 		return struct{}{}, nil
 	case "quota.identifier":
