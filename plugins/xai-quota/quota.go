@@ -109,8 +109,9 @@ func readBilling(r io.Reader) (quota, error) {
 
 func fetchQuota(raw []byte) (any, error) {
 	var request struct {
-		Provider string `json:"provider"`
-		Storage  []byte `json:"storage_json"`
+		AuthIndex string `json:"auth_index"`
+		Provider  string `json:"provider"`
+		Storage   []byte `json:"storage_json"`
 	}
 	var credential struct {
 		Type   string `json:"type"`
@@ -134,19 +135,27 @@ func fetchQuota(raw []byte) (any, error) {
 	if r.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("xAI usage service returned HTTP %d", r.StatusCode)
 	}
-	return readBilling(r.Body)
+	result, err := readBilling(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	result.Summary = append(result.Summary, observedRates(request.AuthIndex)...)
+	return result, nil
 }
 
 func dispatch(method string, raw []byte) (any, error) {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
-		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "xai-quota", "Version": "0.1.1", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true}}, nil
+		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "xai-quota", "Version": "0.1.2", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true, "usage_plugin": true}}, nil
 	case "plugin.quiesce", "plugin.shutdown":
 		return struct{}{}, nil
 	case "quota.identifier":
 		return map[string]string{"identifier": "xai"}, nil
 	case "quota.describe":
 		return map[string]any{"display_name": "xAI", "supported_providers": []string{"xai"}, "supports_reset": false}, nil
+	case "usage.handle":
+		observeRates(raw)
+		return struct{}{}, nil
 	case "quota.fetch":
 		return fetchQuota(raw)
 	default:
