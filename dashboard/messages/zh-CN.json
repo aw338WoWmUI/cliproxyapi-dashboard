@@ -770,6 +770,7 @@
       "antigravity": "Antigravity",
       "claude": "Claude",
       "cursor": "Cursor",
+      "xai": "xAI",
       "codex": "Codex",
       "gemini-cli": "Gemini",
       "github-copilot": "Copilot",

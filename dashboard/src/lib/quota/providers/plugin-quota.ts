@@ -13,7 +13,7 @@ const quotaSchema = z.object({
   })).min(1),
 });
 
-export async function fetchCursorQuota(authIndex: string): Promise<QuotaGroup[] | { error: string }> {
+export async function fetchPluginQuota(provider: "cursor" | "xai", authIndex: string): Promise<QuotaGroup[] | { error: string }> {
   try {
     const response = await fetch(`${getManagementUrl()}/quota/fetch`, {
       method: "POST",
@@ -21,15 +21,15 @@ export async function fetchCursorQuota(authIndex: string): Promise<QuotaGroup[] 
         Authorization: `Bearer ${process.env.MANAGEMENT_API_KEY}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ auth_index: authIndex, provider: "cursor" }),
-      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({ auth_index: authIndex, provider }),
+      signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      return { error: typeof body?.error === "string" ? body.error : `Cursor quota HTTP ${response.status}` };
+      return { error: typeof body?.error === "string" ? body.error : `${provider} quota HTTP ${response.status}` };
     }
     const result = quotaSchema.safeParse(await response.json());
-    if (!result.success) return { error: "Cursor returned no valid quota windows" };
+    if (!result.success) return { error: `${provider} returned no valid quota windows` };
     return result.data.groups.flatMap((group) => group.buckets.map((bucket) => ({
       id: bucket.window,
       label: group.displayName,
@@ -38,6 +38,6 @@ export async function fetchCursorQuota(authIndex: string): Promise<QuotaGroup[] 
       models: [],
     })));
   } catch (error) {
-    return { error: error instanceof Error ? error.message : "Unable to fetch Cursor quota" };
+    return { error: error instanceof Error ? error.message : `Unable to fetch ${provider} quota` };
   }
 }

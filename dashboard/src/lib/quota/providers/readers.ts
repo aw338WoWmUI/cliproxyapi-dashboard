@@ -3,7 +3,7 @@ import { fetchAntigravityModels, fetchAntigravityProjectId, fetchAntigravityQuot
 import { fetchClaudeQuota } from "./claude";
 import { codexAccountId, fetchCodexQuota } from "./codex";
 import { fetchCopilotQuota } from "./copilot";
-import { fetchCursorQuota } from "./cursor";
+import { fetchPluginQuota } from "./plugin-quota";
 import { fetchKimiQuota } from "./kimi";
 import { fetchOpenCodeGoQuota } from "./opencode-go";
 import type { AuthFile } from "./types";
@@ -48,7 +48,8 @@ const readCopilot: QuotaReader = async ({ authIndex }) => toReading(await fetchC
 
 const QUOTA_READERS: Record<string, QuotaReader> = {
   claude: readClaude,
-  cursor: async ({ authIndex }) => toReading(await fetchCursorQuota(authIndex)),
+  cursor: async ({ authIndex }) => toReading(await fetchPluginQuota("cursor", authIndex)),
+  xai: async ({ authIndex }) => toReading(await fetchPluginQuota("xai", authIndex)),
   antigravity: readAntigravity,
   "gemini-cli": readGemini,
   gemini: readGemini,
