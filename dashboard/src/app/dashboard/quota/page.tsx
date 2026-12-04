@@ -5,15 +5,16 @@ import dynamic from "next/dynamic";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { RefreshIcon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import { QuotaToolbar } from "@/components/quota/quota-toolbar";
 import { useQuota } from "@/hooks/use-quota";
 import { useAuth } from "@/hooks/use-auth";
 import { API_ENDPOINTS } from "@/lib/api-endpoints";
 import { headlineQuotaWindows } from "@/lib/quota/headline";
-import { capacityQuotaGroups } from "@/lib/quota-window-classification";
 import { calcProviderSummary } from "@/lib/quota/provider-summary";
-import type { AutoResetCreditSummary, AutoResetRule } from "@/lib/quota/auto-reset-rules";
+import type { AutoResetCreditSummary, AutoResetRule, AutoResetRulePatch } from "@/lib/quota/auto-reset-rules";
 import {
   enrichModelFirstGroup,
   isModelFirstAccount,
@@ -60,11 +61,7 @@ function getQuotaAccountStatus(account: QuotaAccount): QuotaQueryStatus {
     if (isModelFirstAccountQuotaUnverified(account)) return "warning";
   }
 
-  const headlineGroups = isModelFirstAccount(account)
-    ? headlineQuotaWindows(account.groups ?? [])
-    : headlineQuotaWindows(capacityQuotaGroups(account.provider, account.groups ?? [])).filter(
-        (group) => group.id !== "extra-usage"
-      );
+  const headlineGroups = headlineQuotaWindows(account.groups ?? []);
 
   const fractions = headlineGroups
     .map((group) => {
@@ -164,10 +161,7 @@ export default function QuotaPage() {
   }, [canManageResets, fetchAutoResetRules, refresh, showToast, t]);
 
   const handleUpdateAutoReset = useCallback(
-    async (
-      authIndex: string,
-      patch: { enabled: boolean; fiveHourThresholdPct: number; weeklyThresholdPct: number; minWeeklyDaysLeft: number }
-    ) => {
+    async (authIndex: string, patch: AutoResetRulePatch) => {
       setAutoResetRules((prev) => ({
         ...prev,
         [authIndex]: { ...prev[authIndex], ...patch },
@@ -396,26 +390,16 @@ export default function QuotaPage() {
             onStatusChange={(value) => replaceQuery(buildQuotaToolbarQuery(query, { status: value }))}
             onClear={() => replaceQuery(clearQuotaToolbarQuery())}
           />
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="icon"
             onClick={() => void handleFullRefresh()}
             disabled={loading || refreshing}
             aria-label={t("refreshButton")}
             title={t("refreshButton")}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--surface-border)] bg-[var(--surface-base)] text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            <svg
-              className={`h-3.5 w-3.5 ${loading || refreshing ? "animate-spin" : ""}`}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={2}
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-            >
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <polyline points="21 3 21 9 15 9" />
-            </svg>
-          </button>
+            <RefreshIcon spinning={loading || refreshing} />
+          </Button>
         </div>
       </div>
 

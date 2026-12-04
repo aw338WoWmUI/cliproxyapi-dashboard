@@ -1,11 +1,16 @@
+import { validateProviderEndpointUrls } from "@/lib/security/outbound-url";
+import { syncCustomProviderToProxy } from "@/lib/providers/custom-provider-sync";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
+
+vi.mock("@/lib/security/outbound-url", () => ({
+  validateProviderEndpointUrls: vi.fn().mockResolvedValue(null),
+}));
 
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/env", () => ({
   env: {
-    ALLOW_LOCAL_PROVIDER_URLS: false,
     DATABASE_URL: "postgres://",
     JWT_SECRET: "x",
     MANAGEMENT_API_KEY: "x",
@@ -36,6 +41,12 @@ vi.mock("@/lib/providers/encrypt", () => ({
 }));
 vi.mock("@/lib/providers/custom-provider-sync", () => ({
   syncCustomProviderToProxy: vi.fn(async () => ({ syncStatus: "ok" as const, syncMessage: "" })),
+  ensureForceModelPrefix: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/providers/model-prefix", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/providers/model-prefix")>("@/lib/providers/model-prefix")),
+  hasPrefixConflict: vi.fn(async () => false),
 }));
 
 const adminMock = vi.fn<(userId?: string) => Promise<boolean>>(async () => false);
@@ -145,5 +156,46 @@ describe("PATCH /api/custom-providers/[id] (shared admin gate)", () => {
     findUniqueMock.mockResolvedValue({ ...baseProvider, userId: "user-1", isShared: false });
     const res = await callPatch({ isShared: false });
     expect(res.status).toBe(200);
+  });
+
+  it("rejects an edit that keeps a stored URL the owner may no longer use", async () => {
+    findUniqueMock.mockResolvedValue({
+      ...baseProvider,
+      userId: "user-1",
+      isShared: false,
+      baseUrl: "http://10.0.0.5:11434/v1",
+      proxyUrl: "socks5://10.0.0.6:1080",
+    });
+    vi.mocked(validateProviderEndpointUrls).mockImplementation(async ({ baseUrl }) =>
+      baseUrl === "http://10.0.0.5:11434/v1" ? "Base URL rejected" : null
+    );
+
+    const res = await callPatch({ name: "renamed" });
+
+    expect(res.status).toBe(400);
+    expect(validateProviderEndpointUrls).toHaveBeenCalledWith(
+      { baseUrl: "http://10.0.0.5:11434/v1", proxyUrl: "socks5://10.0.0.6:1080" },
+      false
+    );
+    expect(txUpdate).not.toHaveBeenCalled();
+    expect(syncCustomProviderToProxy).not.toHaveBeenCalled();
+  });
+
+  it("validates the replacement URL, not the stored one, when the edit changes it", async () => {
+    findUniqueMock.mockResolvedValue({
+      ...baseProvider,
+      userId: "user-1",
+      isShared: false,
+      baseUrl: "http://10.0.0.5:11434/v1",
+    });
+    vi.mocked(validateProviderEndpointUrls).mockResolvedValue(null);
+
+    const res = await callPatch({ baseUrl: "https://api.example.com/v1", proxyUrl: "" });
+
+    expect(res.status).toBe(200);
+    expect(validateProviderEndpointUrls).toHaveBeenCalledWith(
+      { baseUrl: "https://api.example.com/v1", proxyUrl: "" },
+      false
+    );
   });
 });

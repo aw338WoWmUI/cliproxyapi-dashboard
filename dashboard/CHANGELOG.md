@@ -10,14 +10,52 @@
 - Consolidate Quick Start and provider actions, remove redundant labels, and generate client configs only when the required key and models are available.
 - Use inclusive usage date ranges and flag truncated results before totals and charts.
 - Notify the configured quota alert channel when an automatic reset succeeds, including the remaining reset credits and next expiry.
+- Mark credit resets and window starts on each account's quota history chart.
+- Optionally start idle quota windows with known lengths. Auto-prime waits for quota or reset evidence before trying the same idle window again.
 
 ### Fixes
 
 - Limit quota reset management to administrators and reserve the account cooldown before contacting a provider.
 - Remove the discontinued Antigravity Gemini Argon quota bucket, including historical quota displays.
-- Remove five-hour model estimates after five subsequent observed resets without model usage.
+- Show the latest qualifying quota window and its model cost mix across retained history, even after several windows without qualifying usage.
 - Prevent unavailable quota accounts from opening empty details.
 - Filter non-admin usage history by API-key ownership rather than request source labels.
+- Let users recheck reset credits without reloading; distinguish an unknown balance from zero.
+- Keep request batches separate for same-named API keys and preserve expansion when a batch grows. Retain upstream failure details even when the response uses an unfamiliar JSON shape.
+- Apply per-request pricing tiers to API key spend limits, keep proxy authentication enabled with no active keys, and report when a key change has not reached the proxy.
+- Use UTC consistently for API key expiration dates and check for expired keys even when the usage queue is unavailable.
+- Preserve API key restrictions when exporting and restoring backups.
+- Honor the selected model list in generated Oh My Pi and Claude Code configurations.
+
+## [0.1.94](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.93...dashboard-v0.1.94) (2026-12-03)
+
+
+### Features
+
+* **quota:** short/long-term auto-reset panel, per-model window estimates, in-process scheduler ([#368](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/368)) ([ec7c259](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/ec7c259069408478e57f3e14ca68b03ba5cc7db1))
+* **quota:** show OpenCode Go usage for custom providers ([#375](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/375)) ([030850c](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/030850cc25640bd1b6ac21b3c72c815ecc71c88a))
+* **usage:** show estimated cost per model under each API key ([#374](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/374)) ([4577f95](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/4577f95b4b0e479c07abc6d5729818c18baf383b))
+
+
+### Bug Fixes
+
+* **quota:** pool provider window capacity with arithmetic mean ([#372](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/372)) ([57894a2](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/57894a228f46068ba834c06cc74f678b7bbd09b0)), closes [#353](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/353)
+* **security:** guard provider URLs by owner role; drop local-provider flags ([#373](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/373)) ([377c5d9](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/377c5d9da8f6881c9aa02292e0d3fa23e54f1bf6))
+* **security:** revalidate stored provider URLs on every PATCH ([#378](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/378)) ([1e08e40](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/1e08e40a5251c1953d6b15437435cddbf1ad5df7))
+
+## [0.1.93](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.92...dashboard-v0.1.93) (2026-11-30)
+
+
+### Features
+
+* **quota:** derive windows from reported durations, keep reset history, auto-prime idle windows ([#365](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/365)) ([bcad2f6](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/bcad2f6cb0b1d6bd412eeac6e2b78e722954b076))
+
+
+### Bug Fixes
+
+* **i18n:** clarify Simplified Chinese quota, spending and usage labels ([#364](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/364)) ([a18a708](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/a18a70874f25a59d1bb546d597c9e3c23255c3a6))
+* **security:** harden custom providers (resync revalidation, local URLs, model isolation) ([#371](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/371)) ([28e3731](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/28e3731f998e25c2d60ca3ee55870d4b95e4be86))
+* **security:** isolate docker-proxy network and validate provider URLs ([#370](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/370)) ([ad13847](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/ad138470b5e2ff8cee276226ac2f952f0f387c8e))
 
 ## [0.1.92](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.91...dashboard-v0.1.92) (2026-11-27)
 

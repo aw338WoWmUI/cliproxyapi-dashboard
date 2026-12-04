@@ -10,9 +10,12 @@ import { AUDIT_ACTION, extractIpAddress, logAuditAsync } from "@/lib/audit";
 import { env } from "@/lib/env";
 import { getManagementUrl } from "@/lib/management-url";
 import { logger } from "@/lib/logger";
-import { syncCustomProviderToProxy } from "@/lib/providers/custom-provider-sync";
+import { ensureForceModelPrefix, syncCustomProviderToProxy } from "@/lib/providers/custom-provider-sync";
+import { effectiveProviderPrefix, hasPrefixConflict } from "@/lib/providers/model-prefix";
 import { Errors, apiSuccess } from "@/lib/errors";
 import { isUserAdmin } from "@/lib/auth/admin";
+import { validateProviderEndpointUrls } from "@/lib/security/outbound-url";
+import { HttpUrlSchema } from "@/lib/validation/schemas";
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -28,7 +31,7 @@ async function fetchWithTimeout(url: string, options: RequestInit): Promise<Resp
 
 const UpdateCustomProviderSchema = z.object({
   name: z.string().min(1).max(100).optional(),
-  baseUrl: z.string().url("Base URL must be a valid URL (http:// or https://)").optional(),
+  baseUrl: HttpUrlSchema.optional(),
   apiKey: z.string().min(1).optional(),
   prefix: z.string().optional(),
   proxyUrl: z.string().optional(),
@@ -99,6 +102,33 @@ export async function PATCH(
       return Errors.forbidden();
     }
 
+    // The prefix follows the provider OWNER's role, not the editor's: a
+    // non-admin's provider stays namespaced even when an admin edits it.
+    const ownerIsAdmin = isOwner ? isAdmin : await isUserAdmin(existingProvider.userId);
+    const prefix = effectiveProviderPrefix({
+      ownerIsAdmin,
+      providerId: existingProvider.providerId,
+      requestedPrefix: validated.prefix !== undefined ? validated.prefix : existingProvider.prefix,
+    });
+    if (prefix && prefix !== existingProvider.prefix && (await hasPrefixConflict(prefix, existingProvider.providerId))) {
+      return Errors.conflict("Model prefix already used by another provider");
+    }
+
+    // Endpoints follow the OWNER's role too: only admin-owned providers may target local addresses.
+    // Every PATCH pushes the stored row to CLIProxyAPI, so the URLs it keeps are checked as well:
+    // otherwise any edit would restore a provider that resync evicted as unsafe.
+    const urlError = await validateProviderEndpointUrls(
+      {
+        baseUrl: validated.baseUrl ?? existingProvider.baseUrl,
+        proxyUrl: validated.proxyUrl !== undefined ? validated.proxyUrl : existingProvider.proxyUrl,
+      },
+      ownerIsAdmin
+    );
+    if (urlError) {
+      logger.warn({ userId: session.userId, baseUrl: validated.baseUrl }, "Rejected custom provider URL");
+      return Errors.validation(urlError);
+    }
+
     if (validated.name) {
       const nameConflict = await prisma.customProvider.findFirst({
         where: {
@@ -145,7 +175,7 @@ export async function PATCH(
             apiKeyHash: hashProviderKey(validated.apiKey),
             apiKeyEncrypted: encryptProviderKey(validated.apiKey) ?? undefined,
           } : {}),
-          prefix: validated.prefix,
+          prefix,
           proxyUrl: validated.proxyUrl,
           groupId: validated.groupId,
           ...(validated.isShared !== undefined ? { isShared: validated.isShared } : {}),
@@ -227,7 +257,10 @@ export async function PATCH(
     let syncStatus: "ok" | "failed" = "ok";
     let syncMessage: string | undefined;
 
-    if (keyResolved) {
+    if (!ownerIsAdmin && !(await ensureForceModelPrefix())) {
+      syncStatus = "failed";
+      syncMessage = "Backend sync failed - could not enable model prefix isolation";
+    } else if (keyResolved) {
       const syncResult = await syncCustomProviderToProxy({
         providerId: provider.providerId,
         prefix: provider.prefix,

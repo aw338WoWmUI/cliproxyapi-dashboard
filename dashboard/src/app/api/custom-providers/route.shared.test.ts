@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
+vi.mock("@/lib/security/outbound-url", () => ({
+  validateProviderEndpointUrls: vi.fn().mockResolvedValue(null),
+}));
+
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/env", () => ({
-  env: { ALLOW_LOCAL_PROVIDER_URLS: false, DATABASE_URL: "postgres://", JWT_SECRET: "x", MANAGEMENT_API_KEY: "x" },
+  env: { DATABASE_URL: "postgres://", JWT_SECRET: "x", MANAGEMENT_API_KEY: "x" },
 }));
 
 vi.mock("@/lib/logger", () => ({
@@ -33,6 +37,12 @@ vi.mock("@/lib/providers/hash", () => ({ hashProviderKey: vi.fn(() => "hash") })
 vi.mock("@/lib/providers/encrypt", () => ({ encryptProviderKey: vi.fn(() => "enc") }));
 vi.mock("@/lib/providers/custom-provider-sync", () => ({
   syncCustomProviderToProxy: vi.fn(async () => ({ syncStatus: "ok" as const, syncMessage: "" })),
+  ensureForceModelPrefix: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/providers/model-prefix", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/providers/model-prefix")>("@/lib/providers/model-prefix")),
+  hasPrefixConflict: vi.fn(async () => false),
 }));
 
 const adminMock = vi.fn<(userId?: string) => Promise<boolean>>(async () => false);

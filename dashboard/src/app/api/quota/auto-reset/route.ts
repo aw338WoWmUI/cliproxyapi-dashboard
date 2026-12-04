@@ -16,9 +16,11 @@ import { isAutoResetSupportedProvider } from "@/lib/quota/auto-reset-rules";
 const UpdateRuleSchema = z.object({
   authIndex: z.string().min(1).max(128),
   enabled: z.boolean(),
-  fiveHourThresholdPct: z.number().min(0).max(100).default(0),
-  weeklyThresholdPct: z.number().min(0).max(100).default(0),
-  minWeeklyDaysLeft: z.number().min(0).max(7).default(0),
+  prime: z.boolean().default(false),
+  shortTermThresholdPct: z.number().min(0).max(100).default(0),
+  longTermThresholdPct: z.number().min(0).max(100).default(0),
+  minShortTermHoursLeft: z.number().min(0).max(24).default(0),
+  minLongTermDaysLeft: z.number().min(0).max(7).default(0),
 });
 
 const ActionSchema = z.object({

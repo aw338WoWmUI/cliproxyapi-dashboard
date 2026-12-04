@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  English | <a href="README.zh-CN.md">简体中文</a>
+  English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.tr.md">Türkçe</a>
 </p>
 
 ---
@@ -68,7 +68,10 @@ Open **http://localhost:3000** → create admin account → done.
 - **API Key Management** — Create, revoke, and track API keys with per-user ownership
 - **User Management** — Admins create, edit, and delete users and grant admin rights
 - **Real-time Monitoring** — Live log streaming, container health, and service management
-- **Quota Tracking** — Rate limits and usage per provider (Claude, Codex incl. per-model and code review limits, Kimi, GitHub Copilot, Antigravity and Gemini per model)
+- **Quota Tracking, Auto-Prime & Auto-Reset** — Rate limits and usage per provider (Claude, Codex incl. per-model and code review limits, Kimi, GitHub Copilot, Antigravity and Gemini per model)
+  - Shared quota windows estimate full-window value from the combined usage mix, with per-model API cost estimates and historical charts pinned with reset/prime events.
+  - **Auto-Prime** starts idle quota windows automatically once a window resets so countdowns never sit unused.
+  - **Auto-Reset** redeems banked Claude/Codex reset credits automatically using per-account short-term and long-term remaining % and reset-time-left rules (plus an interactive manual reset advisor showing credit count and expiry).
 - **Telegram Quota Alerts** — Automatic notifications when OAuth quota drops below threshold (configurable providers, check interval, and cooldown)
 - **Usage Analytics** — Request counts, provider breakdown, model stats, error rates, estimated cost per model and provider
 - **Oh-My-Open-Agent Variant Toggle** — Choose between [oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) (11 agents + 9 categories) and [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim) (7 agents, lower tokens, fallback chains) with per-agent model/skills configuration
@@ -84,13 +87,9 @@ Open **http://localhost:3000** → create admin account → done.
 
 ## Local Providers (Ollama / LM Studio / llama.cpp)
 
-Custom providers pointing at `localhost` or private networks are blocked by default to prevent SSRF from hosted installations. To enable them on self-hosted deployments:
+Admins can point custom providers at `localhost` or private networks with no extra setup: create a custom provider with the local base URL (e.g. `http://host.docker.internal:11434/v1` for Ollama from within Docker, or `http://localhost:11434/v1` when running the dashboard outside a container). The API key field is optional — leave it empty if the provider doesn't require one.
 
-1. Set `ALLOW_LOCAL_PROVIDER_URLS=true` in `infrastructure/.env`.
-2. Restart the dashboard container (`docker compose up -d dashboard`).
-3. Create a custom provider with the local base URL (e.g. `http://host.docker.internal:11434/v1` for Ollama from within Docker, or `http://localhost:11434/v1` when running the dashboard outside a container). The API key field is optional — leave it empty if the provider doesn't require one.
-
-Cloud instance-metadata addresses (`169.254.169.254`, `100.100.100.200`) stay blocked regardless of this setting.
+Providers owned by non-admin users may only reach public addresses. For everyone, link-local and cloud instance-metadata addresses (`169.254.0.0/16`, `100.100.100.200`, `192.0.0.192`) and the stack's own services (`docker-proxy`, `postgres`, `dashboard`) stay blocked, and base and proxy URLs must not contain a query string (`?`) or fragment (`#`).
 
 ## Telegram Quota Alerts
 
@@ -153,7 +152,7 @@ Each variant has its own config file (`oh-my-openagent.json` / `oh-my-opencode-s
 
 <p align="center">
   <img src="docs/screenshots/quota.png" alt="Quota Management" width="700">
-  <br><em>Quota Management — track rate limits with Telegram alerts</em>
+  <br><em>Quota Management — track rate limits, history, Auto-Prime, Auto-Reset rules, and alerts</em>
 </p>
 
 <p align="center">
