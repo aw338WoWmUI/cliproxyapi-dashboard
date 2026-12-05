@@ -7,7 +7,9 @@ import { encryptProviderKey } from "@/lib/providers/encrypt";
 import { z } from "zod";
 import { checkRateLimitWithPreset } from "@/lib/auth/rate-limit";
 import { AUDIT_ACTION, extractIpAddress, logAuditAsync } from "@/lib/audit";
-import { ensureForceModelPrefix, syncCustomProviderToProxy } from "@/lib/providers/custom-provider-sync";
+import { pushedModels, pushStoredProviders } from "@/lib/providers/resync";
+import { AutoDiscoveryCapError, checkAutoDiscoverySlot, claimAutoDiscoverySlot, discoverModelsForProvider } from "@/lib/providers/model-auto-discovery";
+import { CUSTOM_PROVIDER_VIEW_INCLUDE, toCustomProviderView } from "@/lib/providers/custom-provider-view";
 import { CreateCustomProviderSchema } from "@/lib/validation/schemas";
 import { Errors } from "@/lib/errors";
 import { logger } from "@/lib/logger";
@@ -30,45 +32,11 @@ export async function GET() {
           { isShared: true }
         ]
       },
-      include: {
-        models: true,
-        excludedModels: true,
-        user: { select: { id: true, username: true } }
-      },
+      include: CUSTOM_PROVIDER_VIEW_INCLUDE,
       orderBy: { sortOrder: "asc" }
     });
 
-    return NextResponse.json({
-      providers: providers.map(p => {
-        const isOwn = p.userId === session.userId;
-        const canSeeSecrets = isOwn || isAdmin;
-        const rawHeaders = (p.headers ?? {}) as Record<string, string>;
-        return {
-          id: p.id,
-          name: p.name,
-          providerId: p.providerId,
-          baseUrl: p.baseUrl,
-          prefix: p.prefix,
-          proxyUrl: p.proxyUrl,
-          groupId: p.groupId,
-          sortOrder: p.sortOrder,
-          // Redact headers for non-owner non-admin viewers — they can contain
-          // Authorization tokens and other secrets. Admins keep visibility so
-          // they can meaningfully edit a shared provider they don't own.
-          headers: canSeeSecrets ? p.headers : {},
-          hasHeaders: Object.keys(rawHeaders).length > 0,
-          models: p.models,
-          excludedModels: p.excludedModels,
-          hasEncryptedKey: p.apiKeyEncrypted !== null,
-          isShared: p.isShared,
-          isOwn,
-          ownerId: p.user.id,
-          ownerUsername: p.user.username,
-          createdAt: p.createdAt,
-          updatedAt: p.updatedAt,
-        };
-      })
-    });
+    return NextResponse.json({ providers: providers.map(p => toCustomProviderView(p, session.userId, isAdmin)) });
   } catch (error) {
     return Errors.internal("GET /api/custom-providers error", error);
   }
@@ -100,7 +68,7 @@ export async function POST(request: NextRequest) {
     );
     if (urlError) {
       logger.warn({ userId: session.userId, baseUrl: validated.baseUrl }, "Rejected custom provider URL");
-      return Errors.validation(urlError);
+      return Errors.validation(urlError.message);
     }
 
     if (validated.isShared === true && !ownerIsAdmin) {
@@ -137,7 +105,31 @@ export async function POST(request: NextRequest) {
       return Errors.conflict("Model prefix already used by another provider");
     }
 
-    const provider = await prisma.customProvider.create({
+    // Checked before listing so a capped owner never triggers an upstream fetch; the claim below is authoritative.
+    if (validated.autoDiscoverModels === true) await checkAutoDiscoverySlot(prisma, session.userId, ownerIsAdmin);
+    const excludedPatterns = validated.excludedModels ?? [];
+    const discovered = validated.autoDiscoverModels === true
+      ? await discoverModelsForProvider({
+          providerId: validated.providerId,
+          endpoint: { baseUrl: validated.baseUrl, apiKey: validated.apiKey, headers: validated.headers },
+          ownerUserId: session.userId,
+          currentModels: validated.models,
+          excludedPatterns,
+        })
+      : null;
+    const listingError = discovered?.ok === false ? discovered.message : undefined;
+    const initialModels = discovered?.ok ? discovered.models : validated.models;
+    if (pushedModels({ models: initialModels, excludedModels: excludedPatterns.map((pattern) => ({ pattern })) }).length === 0) {
+      return Errors.validation(
+        listingError
+          ? `The model listing failed (${listingError}) and no model is stored yet`
+          : "Excluded patterns would remove every model"
+      );
+    }
+
+    const provider = await prisma.$transaction(async (tx) => {
+      if (validated.autoDiscoverModels === true) await claimAutoDiscoverySlot(tx, session.userId, ownerIsAdmin);
+      return tx.customProvider.create({
       data: {
         userId: session.userId,
         name: validated.name,
@@ -149,8 +141,9 @@ export async function POST(request: NextRequest) {
         proxyUrl: validated.proxyUrl,
         headers: validated.headers ? (validated.headers as Record<string, string>) : {},
         isShared: validated.isShared === true,
+        autoDiscoverModels: validated.autoDiscoverModels === true,
         models: {
-          create: validated.models.map(m => ({
+          create: initialModels.map(m => ({
             upstreamName: m.upstreamName,
             alias: m.alias
           }))
@@ -163,6 +156,7 @@ export async function POST(request: NextRequest) {
         models: true,
         excludedModels: true
       }
+      });
     });
 
     logAuditAsync({
@@ -173,40 +167,27 @@ export async function POST(request: NextRequest) {
         providerId: provider.id,
         name: validated.name,
         baseUrl: validated.baseUrl,
-        modelCount: validated.models.length,
+        modelCount: initialModels.length,
       },
       ipAddress: extractIpAddress(request),
     });
 
-    // Prefix isolation only holds when CLIProxyAPI enforces prefixes; never push
-    // a non-admin provider before that is guaranteed.
-    if (!ownerIsAdmin && !(await ensureForceModelPrefix())) {
-      return NextResponse.json(
-        {
-          provider,
-          syncStatus: "failed",
-          syncMessage: "Backend sync failed - could not enable model prefix isolation",
-        },
-        { status: 201 }
-      );
-    }
-
-    const { syncStatus, syncMessage } = await syncCustomProviderToProxy({
-      providerId: provider.providerId,
-      prefix: provider.prefix,
-      baseUrl: provider.baseUrl,
-      apiKey: validated.apiKey ?? "",
-      proxyUrl: provider.proxyUrl,
-      headers: provider.headers as Record<string, string> | null,
-      models: provider.models,
-      excludedModels: provider.excludedModels
-    }, "create");
-
-    return NextResponse.json({ provider, syncStatus, syncMessage }, { status: 201 });
+    const [push] = await pushStoredProviders(
+      { id: provider.id },
+      new Map([[provider.providerId, validated.apiKey ?? ""]])
+    );
+    const syncStatus = push?.status === "ok" || push?.status === "unverified" ? push.status : "failed";
+    return NextResponse.json(
+      { provider, syncStatus, syncMessage: syncStatus === "ok" ? undefined : push?.reason, listingError },
+      { status: 201 }
+    );
 
   } catch (error) {
     if (error instanceof z.ZodError) {
       return Errors.zodValidation(error.issues);
+    }
+    if (error instanceof AutoDiscoveryCapError) {
+      return Errors.validation(error.message);
     }
     return Errors.internal("POST /api/custom-providers error", error);
   }

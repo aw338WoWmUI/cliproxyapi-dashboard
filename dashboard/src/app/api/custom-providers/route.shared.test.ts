@@ -35,9 +35,9 @@ vi.mock("@/lib/audit", () => ({
 
 vi.mock("@/lib/providers/hash", () => ({ hashProviderKey: vi.fn(() => "hash") }));
 vi.mock("@/lib/providers/encrypt", () => ({ encryptProviderKey: vi.fn(() => "enc") }));
-vi.mock("@/lib/providers/custom-provider-sync", () => ({
-  syncCustomProviderToProxy: vi.fn(async () => ({ syncStatus: "ok" as const, syncMessage: "" })),
-  ensureForceModelPrefix: vi.fn(async () => true),
+vi.mock("@/lib/providers/resync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/providers/resync")>()),
+  pushStoredProviders: vi.fn(async () => [{ providerId: "x-id", name: "x", status: "ok" }]),
 }));
 
 vi.mock("@/lib/providers/model-prefix", async () => ({
@@ -55,16 +55,20 @@ const findFirstMock = vi.fn<(arg?: unknown) => unknown>();
 const findUniqueMock = vi.fn<(arg?: unknown) => unknown>();
 const createMock = vi.fn<(arg?: unknown) => unknown>();
 
-vi.mock("@/lib/db", () => ({
-  prisma: {
-    customProvider: {
-      findMany: (arg?: unknown) => findManyMock(arg),
-      findFirst: (arg?: unknown) => findFirstMock(arg),
-      findUnique: (arg?: unknown) => findUniqueMock(arg),
-      create: (arg?: unknown) => createMock(arg),
+vi.mock("@/lib/db", () => {
+  const customProvider = {
+    findMany: (arg?: unknown) => findManyMock(arg),
+    findFirst: (arg?: unknown) => findFirstMock(arg),
+    findUnique: (arg?: unknown) => findUniqueMock(arg),
+    create: (arg?: unknown) => createMock(arg),
+  };
+  return {
+    prisma: {
+      customProvider,
+      $transaction: async (run: (tx: unknown) => unknown) => run({ $executeRaw: vi.fn(), customProvider }),
     },
-  },
-}));
+  };
+});
 
 function buildRequest(body: unknown): NextRequest {
   return new NextRequest("http://localhost/api/custom-providers", {

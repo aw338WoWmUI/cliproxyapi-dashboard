@@ -463,6 +463,11 @@
     "toastModelsAdded": "{count, plural, one {# Modell} other {# Modelle}} hinzugefügt",
     "toastProviderCreated": "Benutzerdefinierten Anbieter erstellt",
     "toastProviderUpdated": "Benutzerdefinierten Anbieter aktualisiert",
+    "toastProviderUpdateFailed": "Anbieter konnte nicht aktualisiert werden",
+    "toastProviderNotSynced": "Gespeichert, aber CLIProxyAPI hat es nicht bestätigt: {reason}",
+    "toastDiscoveryListingFailed": "Gespeichert, aber das Abrufen der Modellliste ist fehlgeschlagen: {reason}",
+    "toastProviderChangedWhileEditing": "Dieser Anbieter wurde während der Bearbeitung geändert, daher wurde nichts gespeichert. Öffne ihn erneut, um die aktuelle Version zu bearbeiten.",
+    "providerSyncUnconfirmed": "CLIProxyAPI hat die Änderung nicht bestätigt",
     "toastSaveFailed": "Fehler beim Speichern des Anbieters",
     "pageTitle": "KI-Anbieter-Konfiguration",
     "pageDescription": "Verwalten Sie API-Schlüssel, OAuth-Konten und benutzerdefinierte Anbieter-Endpunkte an einem Ort.",
@@ -717,6 +722,7 @@
     "modelUpstreamPlaceholder": "gpt-4",
     "modelAliasPlaceholder": "custom-gpt-4",
     "modelMappingsHint": "Upstream-Modellnamen Aliasen zuordnen",
+    "modelMappingsAutoDiscoverHint": "Modelle werden automatisch ergänzt. Ein entferntes Modell wird zugleich ausgeschlossen und nicht erneut ergänzt.",
     "headersLabel": "Überschriften (Optional)",
     "addHeaderButton": "+ Überschrift hinzufügen",
     "headerKeyPlaceholder": "Header-Name",
@@ -737,6 +743,8 @@
     "discoveryDeselectAll": "Alle abwählen",
     "discoveryAddSelected": "Ausgewählte hinzufügen ({count})",
     "discoveryManualHint": "Oder Modellzuordnungen manuell unten hinzufügen",
+    "discoveryAutoToggle": "Automatisch entdecken",
+    "discoveryAutoHint": "Neu gelistete Modelle werden stündlich ergänzt. Automatisch wird nichts entfernt: Entferne ein Modell oder füge ein Ausschlussmuster hinzu, um es nicht mehr zu routen.",
     "customProvidersTitle": "Benutzerdefinierte Anbieter",
     "noCustomProviders": "Keine benutzerdefinierten Anbieter konfiguriert",
     "oauthAccountsTitle": "OAuth-Konten",
@@ -905,7 +913,7 @@
     "autoResetTimeLeftLabel": "Restzeit bis Reset ≥",
     "autoResetAnyHint": "0 = beliebig",
     "autoResetRuleHint": "Löst einen Reset-Credit ein, wenn alle aktiven Fenster die Bedingungen erfüllen (10 Min. Abklingzeit).",
-    "autoResetLastStatus": "Letzter Versuch: {status}"
+    "autoResetLastStatus": "Letzter Versuch: {status, select, pending {Wird ausgeführt} reset {Kontingent zurückgesetzt} not_limited {Kein Limit erreicht} unsupported {Anbieter unterstützt keine Zurücksetzung} check_failed {Verfügbare Zurücksetzungen konnten nicht geprüft werden} unavailable {Keine Zurücksetzung verfügbar} no_organization {Organisation konnte nicht ermittelt werden} unknown {Unbekanntes Ergebnis} other {{status}}}"
   },
   "usage": {
     "pageTitle": "Nutzung",

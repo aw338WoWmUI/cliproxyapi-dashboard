@@ -463,6 +463,11 @@
     "toastModelsAdded": "{count, plural, one {# modelo añadido} other {# modelos añadidos}}",
     "toastProviderCreated": "Proveedor personalizado creado",
     "toastProviderUpdated": "Proveedor personalizado actualizado",
+    "toastProviderUpdateFailed": "No se pudo actualizar el proveedor",
+    "toastProviderNotSynced": "Guardado, pero CLIProxyAPI no lo ha confirmado: {reason}",
+    "toastDiscoveryListingFailed": "Guardado, pero no se pudo obtener la lista de modelos: {reason}",
+    "toastProviderChangedWhileEditing": "Este proveedor cambió mientras lo editabas, así que no se guardó nada. Ábrelo de nuevo para editar la versión actual.",
+    "providerSyncUnconfirmed": "CLIProxyAPI no confirmó el cambio",
     "toastSaveFailed": "Error al guardar el proveedor",
     "pageTitle": "Configuración de Proveedores de IA",
     "pageDescription": "Gestiona claves API, cuentas OAuth y endpoints de proveedores personalizados en un solo lugar.",
@@ -717,6 +722,7 @@
     "modelUpstreamPlaceholder": "gpt-4",
     "modelAliasPlaceholder": "custom-gpt-4",
     "modelMappingsHint": "Mapea nombres de modelos de origen a alias",
+    "modelMappingsAutoDiscoverHint": "Los modelos se añaden automáticamente. Quitar uno también lo excluye, para que no se vuelva a añadir.",
     "headersLabel": "Cabeceras (Opcional)",
     "addHeaderButton": "+ Añadir Cabecera",
     "headerKeyPlaceholder": "Nombre-Cabecera",
@@ -737,6 +743,8 @@
     "discoveryDeselectAll": "Deseleccionar Todos",
     "discoveryAddSelected": "Añadir Seleccionados ({count})",
     "discoveryManualHint": "O añade manualmente los mapeos de modelos abajo",
+    "discoveryAutoToggle": "Autodescubrir",
+    "discoveryAutoHint": "Cada hora se añaden los modelos nuevos. No se quita nada automáticamente: quita un modelo o añade un patrón excluido para dejar de enrutarlo.",
     "customProvidersTitle": "Proveedores Personalizados",
     "noCustomProviders": "No hay proveedores personalizados configurados",
     "oauthAccountsTitle": "Cuentas OAuth",
@@ -905,7 +913,7 @@
     "autoResetTimeLeftLabel": "Tiempo hasta reinicio ≥",
     "autoResetAnyHint": "0 = cualquiera",
     "autoResetRuleHint": "Canjea un crédito de reinicio cuando todas las ventanas activas cumplen las condiciones (10 min de espera).",
-    "autoResetLastStatus": "Último intento: {status}"
+    "autoResetLastStatus": "Último intento: {status, select, pending {En curso} reset {Cuota restablecida} not_limited {No se ha alcanzado el límite} unsupported {El proveedor no admite restablecimientos} check_failed {No se pudieron comprobar los créditos de restablecimiento} unavailable {No hay restablecimientos disponibles} no_organization {No se pudo identificar la organización} unknown {Resultado desconocido} other {{status}}}"
   },
   "usage": {
     "pageTitle": "Uso",

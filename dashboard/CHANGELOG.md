@@ -4,6 +4,8 @@
 
 ### Dashboard
 
+- Turn a custom provider off and on from its row. Turning it off sets CLIProxyAPI's own `disabled` flag and keeps the provider and its key, so it can be turned back on later, including for providers whose key was saved before encryption. The dashboard checks that CLIProxyAPI applied the change (it needs CLIProxyAPI v6.9.39 or later) and otherwise keeps the old status.
+- Keep a custom provider's models current: with auto-discovery on, the dashboard lists the provider's models when it is saved and every hour and adds newly listed ones. Nothing is removed automatically; removing a model in the editor also excludes it, so it is not added back. Excluded model patterns now take effect: models whose upstream name or alias matches are left out of CLIProxyAPI, the dashboard's model list and generated configs (CLIProxyAPI ignores `excluded-models` on OpenAI-compatible providers). Saving is refused when exclusions would leave a provider with no models. Saving a provider that changed since the editor opened it is refused instead of overwriting the change; API clients may send the `updatedAt` they read to get the same check.
 - Show provider capacity cards above per-account quotas, with consistent capacity meters and no placeholders for unsupported windows.
 - Match dashboard page headings and tabs to Usage, and show provider cost shares only in the By Provider ledger.
 - Keep quota search responsive and preserve filters in the URL without navigating away from the current view.
@@ -26,6 +28,19 @@
 - Use UTC consistently for API key expiration dates and check for expired keys even when the usage queue is unavailable.
 - Preserve API key restrictions when exporting and restoring backups.
 - Honor the selected model list in generated Oh My Pi and Claude Code configurations.
+
+## [0.1.95](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.94...dashboard-v0.1.95) (2026-12-04)
+
+
+### Features
+
+* **providers:** hourly model auto-discovery and enforced exclusions ([#380](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/380)) ([5193f13](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/5193f1361001e3aadeb2f373c5103d2eadc91e83))
+* **providers:** turn custom providers off and on with CLIProxyAPI's disabled flag ([#379](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/379)) ([369983a](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/369983a86c39fac2d43b1f16c8edbd817885df09))
+
+
+### Bug Fixes
+
+* **i18n:** localize automatic quota reset outcomes ([#382](https://github.com/itsmylife44/cliproxyapi-dashboard/issues/382)) ([89280f4](https://github.com/itsmylife44/cliproxyapi-dashboard/commit/89280f4ebe55738a2a38e69581d63fea0b740d2b))
 
 ## [0.1.94](https://github.com/itsmylife44/cliproxyapi-dashboard/compare/dashboard-v0.1.93...dashboard-v0.1.94) (2026-12-03)
 

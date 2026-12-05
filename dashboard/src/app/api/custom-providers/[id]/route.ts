@@ -3,31 +3,19 @@ import { verifySession } from "@/lib/auth/session";
 import { validateOrigin } from "@/lib/auth/origin";
 import { prisma } from "@/lib/db";
 import { hashProviderKey } from "@/lib/providers/hash";
-import { encryptProviderKey, decryptProviderKey } from "@/lib/providers/encrypt";
+import { encryptProviderKey } from "@/lib/providers/encrypt";
 import { z } from "zod";
-import { invalidateProxyModelsCache } from "@/lib/cache";
+import { checkRateLimitWithPreset } from "@/lib/auth/rate-limit";
 import { AUDIT_ACTION, extractIpAddress, logAuditAsync } from "@/lib/audit";
-import { env } from "@/lib/env";
-import { getManagementUrl } from "@/lib/management-url";
-import { logger } from "@/lib/logger";
-import { ensureForceModelPrefix, syncCustomProviderToProxy } from "@/lib/providers/custom-provider-sync";
+import { applyProviderChanges, withProviderListLock } from "@/lib/providers/custom-provider-sync";
 import { effectiveProviderPrefix, hasPrefixConflict } from "@/lib/providers/model-prefix";
-import { Errors, apiSuccess } from "@/lib/errors";
+import { ERROR_CODE, Errors, apiError, apiSuccess } from "@/lib/errors";
 import { isUserAdmin } from "@/lib/auth/admin";
 import { validateProviderEndpointUrls } from "@/lib/security/outbound-url";
-import { HttpUrlSchema } from "@/lib/validation/schemas";
-
-const FETCH_TIMEOUT_MS = 10_000;
-
-async function fetchWithTimeout(url: string, options: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal, cache: "no-store" });
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
+import { ExcludedModelPatternsSchema, HttpUrlSchema, ProviderModelMappingsSchema } from "@/lib/validation/schemas";
+import { pushedModels, pushStoredProviders, resolveStoredProviderKey, STORED_PROVIDER_INCLUDE } from "@/lib/providers/resync";
+import { AutoDiscoveryCapError, checkAutoDiscoverySlot, claimAutoDiscoverySlot, discoverModelsForProvider } from "@/lib/providers/model-auto-discovery";
+import { logger } from "@/lib/logger";
 
 const UpdateCustomProviderSchema = z.object({
   name: z.string().min(1).max(100).optional(),
@@ -37,26 +25,41 @@ const UpdateCustomProviderSchema = z.object({
   proxyUrl: z.string().optional(),
   groupId: z.string().nullable().optional(),
   headers: z.record(z.string(), z.string()).optional(),
-  models: z.array(z.object({
-    upstreamName: z.string().min(1),
-    alias: z.string().min(1)
-  })).min(1, "At least one model mapping is required").optional(),
-  excludedModels: z.array(z.string()).optional(),
-  isShared: z.boolean().optional()
+  models: ProviderModelMappingsSchema.optional(),
+  excludedModels: ExcludedModelPatternsSchema.optional(),
+  isShared: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  autoDiscoverModels: z.boolean().optional(),
+  /** The `updatedAt` the editor loaded; an edit made against an older row is refused. Defaults to the row this request read. */
+  updatedAt: z.coerce.date().optional(),
 });
 
-interface ManagementApiKeyEntry {
-  "api-key"?: string;
-}
+type StatusChangeOutcome =
+  | { outcome: "missing" }
+  | { outcome: "ok" | "unverified" | "failed"; from: boolean; reason?: string };
 
-interface ManagementProviderEntry {
-  name?: string;
-  "api-key-entries"?: ManagementApiKeyEntry[];
-  [key: string]: unknown;
-}
+/**
+ * Turns a provider on or off in the database and CLIProxyAPI as one step. The row is read under the list
+ * lock, which every writer of the row's CLIProxyAPI entry (including DELETE) holds, so nothing changes it
+ * between the write and the check. A change CLIProxyAPI did not keep is reverted. One whose outcome could
+ * not be read back keeps the new value; asking for the same status again pushes again, so it can be retried.
+ */
+function applyStatusChange(id: string, to: boolean): Promise<StatusChangeOutcome> {
+  return withProviderListLock(async () => {
+    const row = await prisma.customProvider.findUnique({ where: { id }, select: { isActive: true, providerId: true } });
+    if (!row) return { outcome: "missing" };
 
-function isManagementProviderEntry(value: unknown): value is ManagementProviderEntry {
-  return typeof value === "object" && value !== null;
+    if (row.isActive !== to) await prisma.customProvider.update({ where: { id }, data: { isActive: to } });
+    const [push] = await pushStoredProviders({ id });
+    if (push?.status === "ok" || push?.status === "unverified") return { outcome: push.status, from: row.isActive, reason: push.reason };
+    // An inactive row is `skipped` only when resync removed its entry for an unsafe URL, and a provider
+    // with no entry is off.
+    if (!to && push?.status === "skipped") return { outcome: "ok", from: row.isActive };
+
+    await prisma.customProvider.update({ where: { id }, data: { isActive: row.isActive } });
+    logger.warn({ providerId: row.providerId, reason: push?.reason }, "CLIProxyAPI did not apply provider status change");
+    return { outcome: "failed", from: row.isActive, reason: push?.reason };
+  });
 }
 
 export async function PATCH(
@@ -78,7 +81,7 @@ export async function PATCH(
 
     const existingProvider = await prisma.customProvider.findUnique({
       where: { id },
-      include: { models: true, excludedModels: true }
+      include: STORED_PROVIDER_INCLUDE,
     });
 
     if (!existingProvider) {
@@ -102,6 +105,54 @@ export async function PATCH(
       return Errors.forbidden();
     }
 
+    if (validated.isActive !== undefined) {
+      // A status change is applied and verified on its own, so a failure leaves nothing half-applied.
+      if (Object.keys(validated).length !== 1) return Errors.validation("Change isActive in a request of its own");
+      const to = validated.isActive;
+      const change = await applyStatusChange(id, to);
+      if (change.outcome === "missing") return Errors.notFound("Provider");
+      const stored = change.outcome === "failed" ? change.from : to;
+
+      logAuditAsync({
+        userId: session.userId,
+        action: AUDIT_ACTION.CUSTOM_PROVIDER_UPDATED,
+        target: existingProvider.providerId,
+        metadata: {
+          providerId: id,
+          name: existingProvider.name,
+          updatedFields: ["isActive"],
+          ownerUserId: existingProvider.userId,
+          actedAsAdmin: !isOwner,
+          isActive: stored,
+          syncStatus: change.outcome,
+        },
+        ipAddress: extractIpAddress(request),
+      });
+
+      if (change.outcome === "failed") {
+        return apiError(
+          ERROR_CODE.UPSTREAM_ERROR,
+          `CLIProxyAPI did not apply the status change, so the provider stays ${change.from ? "enabled" : "disabled"}${change.reason ? ` (${change.reason})` : ""}`,
+          502
+        );
+      }
+      return apiSuccess({
+        provider: { ...existingProvider, isActive: stored },
+        syncStatus: change.outcome,
+        syncMessage: change.outcome === "unverified" ? change.reason : undefined,
+      });
+    }
+
+    // Status changes are not rate-limited: only edits can make the dashboard list an upstream.
+    const rateLimit = checkRateLimitWithPreset(request, "custom-providers", "CUSTOM_PROVIDERS");
+    if (!rateLimit.allowed) {
+      return Errors.rateLimited(rateLimit.retryAfterSeconds);
+    }
+    const loadedAt = validated.updatedAt ?? existingProvider.updatedAt;
+    if (loadedAt.getTime() !== existingProvider.updatedAt.getTime()) {
+      return apiError(ERROR_CODE.RESOURCE_CHANGED, "Provider changed since it was opened; reload and try again", 409);
+    }
+
     // The prefix follows the provider OWNER's role, not the editor's: a
     // non-admin's provider stays namespaced even when an admin edits it.
     const ownerIsAdmin = isOwner ? isAdmin : await isUserAdmin(existingProvider.userId);
@@ -115,7 +166,7 @@ export async function PATCH(
     }
 
     // Endpoints follow the OWNER's role too: only admin-owned providers may target local addresses.
-    // Every PATCH pushes the stored row to CLIProxyAPI, so the URLs it keeps are checked as well:
+    // Every edit pushes the stored row to CLIProxyAPI, so the URLs it keeps are checked as well:
     // otherwise any edit would restore a provider that resync evicted as unsafe.
     const urlError = await validateProviderEndpointUrls(
       {
@@ -126,7 +177,7 @@ export async function PATCH(
     );
     if (urlError) {
       logger.warn({ userId: session.userId, baseUrl: validated.baseUrl }, "Rejected custom provider URL");
-      return Errors.validation(urlError);
+      return Errors.validation(urlError.message);
     }
 
     if (validated.name) {
@@ -153,20 +204,65 @@ export async function PATCH(
       }
     }
 
+    const turningDiscoveryOn = validated.autoDiscoverModels === true && !existingProvider.autoDiscoverModels;
+    // Checked before listing so a capped owner never triggers an upstream fetch; the claim below is authoritative.
+    if (turningDiscoveryOn) await checkAutoDiscoverySlot(prisma, existingProvider.userId, ownerIsAdmin);
+
+    const autoDiscover = validated.autoDiscoverModels ?? existingProvider.autoDiscoverModels;
+    const excludedPatterns = validated.excludedModels ?? existingProvider.excludedModels.map((entry) => entry.pattern);
+    const excludedModels = excludedPatterns.map((pattern) => ({ pattern }));
+    const storedModels = validated.models ?? existingProvider.models.map(({ upstreamName, alias }) => ({ upstreamName, alias }));
+    let models = storedModels;
+    const storedKey = resolveStoredProviderKey(existingProvider);
+    // Discovery reruns only when an input it depends on actually changed versus what is stored;
+    // a modal that echoes current values back must not trigger an upstream fetch.
+    const discoveryInputsChanged =
+      turningDiscoveryOn ||
+      (validated.baseUrl !== undefined && validated.baseUrl !== existingProvider.baseUrl) ||
+      (validated.apiKey !== undefined && validated.apiKey !== (storedKey.ok ? storedKey.apiKey : undefined)) ||
+      (validated.headers !== undefined && JSON.stringify(validated.headers) !== JSON.stringify(existingProvider.headers)) ||
+      (validated.excludedModels !== undefined && validated.excludedModels.join("\u0000") !== existingProvider.excludedModels.map((entry) => entry.pattern).join("\u0000"));
+    let listingError: string | undefined;
+    if (autoDiscover && discoveryInputsChanged) {
+      const discovered = await discoverModelsForProvider({
+        providerId: existingProvider.providerId,
+        endpoint: {
+          baseUrl: validated.baseUrl ?? existingProvider.baseUrl,
+          apiKey: validated.apiKey ?? (storedKey.ok ? storedKey.apiKey : undefined),
+          headers: validated.headers ?? (existingProvider.headers as Record<string, string> | null),
+        },
+        ownerUserId: existingProvider.userId,
+        currentModels: storedModels,
+        excludedPatterns,
+      });
+      if (discovered.ok) models = discovered.models;
+      else listingError = discovered.message;
+    }
+    if (pushedModels({ models, excludedModels }).length === 0) {
+      return Errors.validation(
+        listingError
+          ? `The model listing failed (${listingError}) and no stored model is left to serve`
+          : models.length === 0
+            ? "At least one model mapping is required"
+            : "Excluded patterns would remove every model"
+      );
+    }
+    const modelsChanged = validated.models !== undefined || models !== storedModels;
+
     const provider = await prisma.$transaction(async (tx) => {
-      if (validated.models) {
-        await tx.customProviderModel.deleteMany({
-          where: { customProviderId: id }
-        });
+      // Claims the row only if it is still the version the editor loaded; every write to the row,
+      // including the hourly pass adding models, bumps updatedAt, so nothing written meanwhile is lost.
+      const claim = await tx.customProvider.updateMany({ where: { id, updatedAt: loadedAt }, data: { updatedAt: new Date() } });
+      if (claim.count === 0) return null;
+      if (turningDiscoveryOn) await claimAutoDiscoverySlot(tx, existingProvider.userId, ownerIsAdmin);
+      if (modelsChanged) {
+        await tx.customProviderModel.deleteMany({ where: { customProviderId: id } });
       }
-      
       if (validated.excludedModels !== undefined) {
-        await tx.customProviderExcludedModel.deleteMany({
-          where: { customProviderId: id }
-        });
+        await tx.customProviderExcludedModel.deleteMany({ where: { customProviderId: id } });
       }
 
-      return await tx.customProvider.update({
+      return tx.customProvider.update({
         where: { id },
         data: {
           name: validated.name,
@@ -179,106 +275,26 @@ export async function PATCH(
           proxyUrl: validated.proxyUrl,
           groupId: validated.groupId,
           ...(validated.isShared !== undefined ? { isShared: validated.isShared } : {}),
-          headers: validated.headers ? (validated.headers as Record<string, string>) : undefined,
-          models: validated.models ? {
-            create: validated.models.map(m => ({
-              upstreamName: m.upstreamName,
-              alias: m.alias
-            }))
-          } : undefined,
+          autoDiscoverModels: validated.autoDiscoverModels,
+          headers: validated.headers,
+          models: modelsChanged ? { create: models } : undefined,
           excludedModels: validated.excludedModels !== undefined ? {
             create: validated.excludedModels.map(p => ({ pattern: p }))
           } : undefined
         },
-        include: {
-          models: true,
-          excludedModels: true
-        }
+        include: STORED_PROVIDER_INCLUDE,
       });
     });
-
-    let resolvedApiKey: string | undefined = validated.apiKey;
-    let keyResolved = resolvedApiKey !== undefined;
-    let prefetchedConfig: ManagementProviderEntry[] | undefined;
-
-    if (!keyResolved) {
-      if (provider.apiKeyEncrypted) {
-        const decrypted = decryptProviderKey(provider.apiKeyEncrypted);
-        if (decrypted !== null) {
-          resolvedApiKey = decrypted;
-          keyResolved = true;
-        } else {
-          logger.error({ providerId: provider.providerId }, "Failed to decrypt stored API key");
-        }
-      } else if (provider.apiKeyHash === null) {
-        // Provider was intentionally created without an API key (e.g. Ollama).
-        resolvedApiKey = "";
-        keyResolved = true;
-      }
-
-      if (!keyResolved) {
-        const managementUrl = getManagementUrl();
-        const secretKey = env.MANAGEMENT_API_KEY;
-
-        if (secretKey) {
-          try {
-            const getRes = await fetchWithTimeout(`${managementUrl}/openai-compatibility`, {
-              headers: { "Authorization": `Bearer ${secretKey}` }
-            });
-
-            if (getRes.ok) {
-              const configData = (await getRes.json()) as Record<string, unknown>;
-              const openAiCompatibility = configData["openai-compatibility"];
-              const currentList: ManagementProviderEntry[] = Array.isArray(openAiCompatibility)
-                ? openAiCompatibility.filter(isManagementProviderEntry)
-                : [];
-
-              prefetchedConfig = currentList;
-
-              const currentEntry = currentList.find((entry) => entry.name === provider.providerId);
-              const apiKeyEntries = currentEntry?.["api-key-entries"];
-              if (Array.isArray(apiKeyEntries) && apiKeyEntries.length > 0) {
-                const firstEntry = apiKeyEntries[0];
-                if (firstEntry && typeof firstEntry["api-key"] === "string") {
-                  resolvedApiKey = firstEntry["api-key"];
-                  keyResolved = true;
-                }
-              }
-            } else {
-              await getRes.body?.cancel();
-            }
-          } catch (err) {
-            logger.error({ err }, "Failed to retrieve existing API key from live proxy");
-          }
-        }
-      }
+    if (!provider) {
+      return apiError(ERROR_CODE.RESOURCE_CHANGED, "Provider changed since it was opened; reload and try again", 409);
     }
 
-    let syncStatus: "ok" | "failed" = "ok";
-    let syncMessage: string | undefined;
-
-    if (!ownerIsAdmin && !(await ensureForceModelPrefix())) {
-      syncStatus = "failed";
-      syncMessage = "Backend sync failed - could not enable model prefix isolation";
-    } else if (keyResolved) {
-      const syncResult = await syncCustomProviderToProxy({
-        providerId: provider.providerId,
-        prefix: provider.prefix,
-        baseUrl: provider.baseUrl,
-        apiKey: resolvedApiKey ?? "",
-        proxyUrl: provider.proxyUrl,
-        headers: provider.headers as Record<string, string> | null,
-        models: provider.models,
-        excludedModels: provider.excludedModels
-      }, "update", prefetchedConfig);
-
-      syncStatus = syncResult.syncStatus;
-      syncMessage = syncResult.syncMessage;
-    } else {
-      syncStatus = "failed";
-      syncMessage = "Backend sync failed - could not retrieve API key for update";
-      logger.error("Failed to sync updated custom provider: no API key available");
-    }
+    const [push] = await pushStoredProviders(
+      { id },
+      validated.apiKey !== undefined ? new Map([[provider.providerId, validated.apiKey]]) : undefined
+    );
+    const syncStatus = push?.status === "ok" || push?.status === "unverified" ? push.status : "failed";
+    const syncMessage = syncStatus === "ok" ? undefined : push?.reason;
 
     logAuditAsync({
       userId: session.userId,
@@ -290,15 +306,19 @@ export async function PATCH(
         updatedFields: Object.keys(validated),
         ownerUserId: existingProvider.userId,
         actedAsAdmin: !isOwner,
+        syncStatus,
       },
       ipAddress: extractIpAddress(request),
     });
 
-    return apiSuccess({ provider, syncStatus, syncMessage });
+    return apiSuccess({ provider, syncStatus, syncMessage, listingError });
 
   } catch (error) {
     if (error instanceof z.ZodError) {
       return Errors.zodValidation(error.issues);
+    }
+    if (error instanceof AutoDiscoveryCapError) {
+      return Errors.validation(error.message);
     }
     return Errors.internal("PATCH /api/custom-providers/[id] error", error);
   }
@@ -336,8 +356,10 @@ export async function DELETE(
       return Errors.forbidden();
     }
 
-    await prisma.customProvider.delete({
-      where: { id }
+    // Under the list lock, so a status change in flight never sees the row vanish mid-step.
+    const { syncStatus, syncMessage } = await withProviderListLock(async () => {
+      await prisma.customProvider.delete({ where: { id } });
+      return applyProviderChanges({ remove: [existingProvider.providerId] });
     });
 
     logAuditAsync({
@@ -352,60 +374,6 @@ export async function DELETE(
       },
       ipAddress: extractIpAddress(request),
     });
-
-    const managementUrl = getManagementUrl();
-    const secretKey = env.MANAGEMENT_API_KEY;
-
-    let syncStatus: "ok" | "failed" = "ok";
-    let syncMessage: string | undefined;
-
-    if (secretKey) {
-      try {
-        const getRes = await fetchWithTimeout(`${managementUrl}/openai-compatibility`, {
-          headers: { "Authorization": `Bearer ${secretKey}` }
-        });
-        
-        if (getRes.ok) {
-          const configData = (await getRes.json()) as Record<string, unknown>;
-          const openAiCompatibility = configData["openai-compatibility"];
-          const currentList: ManagementProviderEntry[] = Array.isArray(openAiCompatibility)
-            ? openAiCompatibility.filter(isManagementProviderEntry)
-            : [];
-
-          const newList = currentList.filter((entry) => entry.name !== existingProvider.providerId);
-
-          const putRes = await fetchWithTimeout(`${managementUrl}/openai-compatibility`, {
-            method: "PUT",
-            headers: { 
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${secretKey}` 
-            },
-            body: JSON.stringify(newList)
-          });
-
-          if (!putRes.ok) {
-            await putRes.body?.cancel();
-            syncStatus = "failed";
-            syncMessage = "Backend sync failed - provider deleted but may still work temporarily";
-            logger.error({ statusCode: putRes.status }, "Failed to sync deleted custom provider to Management API");
-          } else {
-            invalidateProxyModelsCache();
-          }
-        } else {
-          await getRes.body?.cancel();
-          syncStatus = "failed";
-          syncMessage = "Backend sync failed - provider deleted but may still work temporarily";
-          logger.error({ statusCode: getRes.status }, "Failed to fetch current config from Management API");
-        }
-      } catch (syncError) {
-        syncStatus = "failed";
-        syncMessage = "Backend sync failed - provider deleted but may still work temporarily";
-        logger.error({ err: syncError }, "Failed to sync deleted custom provider to Management API");
-      }
-    } else {
-      syncStatus = "failed";
-      syncMessage = "Backend sync unavailable - management API key not configured";
-    }
 
     return apiSuccess({ syncStatus, syncMessage });
 
