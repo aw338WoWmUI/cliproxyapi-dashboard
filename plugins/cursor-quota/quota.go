@@ -93,11 +93,14 @@ func fetchQuota(raw []byte) (any, error) {
 	req.Header.Set("Connect-Protocol-Version", "1")
 	r, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("Cursor usage service unreachable")
+		return nil, errors.New("Grok Build usage service unreachable")
 	}
 	defer r.Body.Close()
 	if r.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Cursor usage service returned HTTP %d", r.StatusCode)
+		if r.StatusCode == http.StatusUnauthorized {
+			return nil, errors.New("Grok Build usage service returned HTTP 401; credential expired or signed out, sign in again")
+		}
+		return nil, fmt.Errorf("Grok Build usage service returned HTTP %d", r.StatusCode)
 	}
 	var p periodUsage
 	if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&p); err != nil {
@@ -112,7 +115,7 @@ func fetchQuota(raw []byte) (any, error) {
 func dispatch(method string, raw []byte) (any, error) {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
-		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "cursor-quota", "Version": "0.1.0", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true}}, nil
+		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "cursor-quota", "Version": "0.1.1", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true}}, nil
 	case "plugin.quiesce", "plugin.shutdown":
 		return struct{}{}, nil
 	case "quota.identifier":

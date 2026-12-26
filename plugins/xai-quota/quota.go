@@ -88,12 +88,16 @@ func readBilling(r io.Reader) (quota, error) {
 	}
 
 	// Only a measured usage produces a numeric quota bucket.
+	// proto3 JSON omits default zeros, so a complete period without
+	// creditUsagePercent is 0% used.
 	var usedPercent float64
 	switch {
 	case c.CreditUsagePercent != nil:
 		usedPercent = *c.CreditUsagePercent
 	case c.MonthlyLimit != nil && c.MonthlyLimit.Value > 0 && c.Used != nil:
 		usedPercent = float64(c.Used.Value) / float64(c.MonthlyLimit.Value) * 100
+	case !reset.IsZero() && (window == "weekly" || window == "monthly") && c.CreditUsagePercent == nil:
+		usedPercent = 0
 	case !reset.IsZero():
 		return quota{Summary: []resetMetric{{Key: window + "-reset-at", Label: label, Value: reset.UnixMilli(), Unit: "ms"}}}, nil
 	default:
@@ -146,7 +150,7 @@ func fetchQuota(raw []byte) (any, error) {
 func dispatch(method string, raw []byte) (any, error) {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
-		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "xai-quota", "Version": "0.1.2", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true, "usage_plugin": true}}, nil
+		return map[string]any{"schema_version": 6, "metadata": map[string]string{"Name": "xai-quota", "Version": "0.1.3", "Author": "Local deployment", "GitHubRepository": "https://github.com/aw338WoWmUI/cliproxyapi-dashboard"}, "capabilities": map[string]bool{"quota_provider": true, "usage_plugin": true}}, nil
 	case "plugin.quiesce", "plugin.shutdown":
 		return struct{}{}, nil
 	case "quota.identifier":

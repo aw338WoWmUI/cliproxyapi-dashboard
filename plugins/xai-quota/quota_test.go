@@ -12,9 +12,9 @@ func TestSubscriptionQuota(t *testing.T) {
 		body, label, reset string
 		remaining          float64
 	}{
-		{`{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-05T21:25:44Z"},"onDemandCap":{"val":0}}}`, "Weekly credits", end, -1},
+		{`{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-05T21:25:44Z"},"onDemandCap":{"val":0}}}`, "Weekly credits", end, 1},
 		{`{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-05T21:25:44Z"},"creditUsagePercent":0}}`, "Weekly credits", end, 1},
-		{`{"config":{"monthlyLimit":{"val":800},"billingPeriodEnd":"2026-12-05T21:25:44Z"}}`, "Monthly credits", end, -1},
+		{`{"config":{"monthlyLimit":{"val":800},"billingPeriodEnd":"2026-12-05T21:25:44Z"}}`, "Monthly credits", end, 1},
 		{`{"config":{"creditUsagePercent":25,"used":{"val":80},"monthlyLimit":{"val":100},"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY"}}}`, "Monthly credits", "", 0.75},
 		{`{"config":{"monthlyLimit":{"val":800},"used":{"val":200},"billingPeriodEnd":"2026-12-05T21:25:44Z"}}`, "Monthly credits", end, 0.75},
 		{`{"config":{"creditUsagePercent":120,"onDemandCap":{"val":50}}}`, "Included credits", "", 0},
